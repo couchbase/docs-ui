@@ -427,32 +427,77 @@
   // until this settles, so the first render already has it. Returns the same
   // promise every time; it never rejects, so a failed lookup just leaves the
   // unfiltered fallbacks in collectComponentNames and buildRefinementPills.
+  //
+  // The answer only changes when a docs build adds or drops a component
+  // version, so it's also kept in localStorage for a day: a reader who
+  // searches on several pages sends this lookup once, not once per page.
+  // Storage being unavailable or full just means it's fetched as before.
+  // It's sent with analytics off, since an empty lookup query isn't a search
+  // anyone made and was most of the "empty searches" in Algolia Analytics.
   var defaultVersionByComponent = {}
   var allVersionsByComponent = {}
   var defaultVersionsLoaded = false
   var defaultVersionsPromise = null
+  var VERSIONS_CACHE_KEY = 'docsearch:component-versions:' + indexName
+  var VERSIONS_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+
+  function readCachedFacetCounts () {
+    try {
+      var cached = JSON.parse(window.localStorage.getItem(VERSIONS_CACHE_KEY))
+      var age = cached ? Date.now() - cached.savedAt : NaN
+      if (age >= 0 && age < VERSIONS_CACHE_TTL_MS && cached.facetCounts && typeof cached.facetCounts === 'object') {
+        return cached.facetCounts
+      }
+    } catch (e) {}
+    return undefined
+  }
+
+  function writeCachedFacetCounts (facetCounts) {
+    try {
+      window.localStorage.setItem(VERSIONS_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), facetCounts: facetCounts }))
+    } catch (e) {}
+  }
+
+  function applyFacetCounts (facetCounts) {
+    var versionsByComponent = {}
+    Object.keys(facetCounts).forEach(function (value) {
+      var parts = value.split('@')
+      var component = parts[0]
+      var version = parts[1]
+      if (!versionsByComponent[component]) versionsByComponent[component] = []
+      versionsByComponent[component].push({ value: value, version: version })
+    })
+    Object.keys(versionsByComponent).forEach(function (component) {
+      versionsByComponent[component].sort(function (a, b) { return compareVersionsDescending(a.version, b.version) })
+      defaultVersionByComponent[component] = versionsByComponent[component][0].value
+    })
+    allVersionsByComponent = versionsByComponent
+    defaultVersionsLoaded = true
+  }
+
   function loadDefaultVersions () {
     if (defaultVersionsPromise) return defaultVersionsPromise
+    var cachedFacetCounts = readCachedFacetCounts()
+    if (cachedFacetCounts) {
+      applyFacetCounts(cachedFacetCounts)
+      defaultVersionsPromise = Promise.resolve()
+      return defaultVersionsPromise
+    }
     defaultVersionsPromise = algoliaClient.search([{
       indexName: indexName,
-      params: { query: '', facets: ['component_version'], hitsPerPage: 0, maxValuesPerFacet: 1000 },
+      params: {
+        query: '',
+        facets: ['component_version'],
+        hitsPerPage: 0,
+        maxValuesPerFacet: 1000,
+        analytics: false,
+        clickAnalytics: false,
+      },
     }]).then(function (response) {
       var results = response.results
       var facetCounts = (results[0] && results[0].facets && results[0].facets.component_version) || {}
-      var versionsByComponent = {}
-      Object.keys(facetCounts).forEach(function (value) {
-        var parts = value.split('@')
-        var component = parts[0]
-        var version = parts[1]
-        if (!versionsByComponent[component]) versionsByComponent[component] = []
-        versionsByComponent[component].push({ value: value, version: version })
-      })
-      Object.keys(versionsByComponent).forEach(function (component) {
-        versionsByComponent[component].sort(function (a, b) { return compareVersionsDescending(a.version, b.version) })
-        defaultVersionByComponent[component] = versionsByComponent[component][0].value
-      })
-      allVersionsByComponent = versionsByComponent
-      defaultVersionsLoaded = true
+      applyFacetCounts(facetCounts)
+      if (Object.keys(facetCounts).length) writeCachedFacetCounts(facetCounts)
     }).catch(function () {})
     return defaultVersionsPromise
   }
@@ -1056,10 +1101,35 @@
   }
   var customCurrentRefinements = connectCurrentRefinements(renderCurrentRefinements)
 
+  // Search-as-you-type sends a request per keystroke, so "xdcr" typed at a
+  // normal pace was four billed requests for one search. Waiting until the
+  // reader pauses sends one. An emptied box is applied straight away (it
+  // costs nothing in the header, see the searchClient wrapper above, and it
+  // has to hide the panel without a lag), and so is whatever is pending when
+  // the form is submitted (see the submit handlers at the bottom).
+  var QUERY_DEBOUNCE_MS = 250
+  var queryTimer = null
+  var flushPendingQuery = null
+  function debouncedQueryHook (query, refine) {
+    window.clearTimeout(queryTimer)
+    flushPendingQuery = null
+    if (!query) {
+      refine(query)
+      return
+    }
+    flushPendingQuery = function () {
+      window.clearTimeout(queryTimer)
+      flushPendingQuery = null
+      refine(query)
+    }
+    queryTimer = window.setTimeout(flushPendingQuery, QUERY_DEBOUNCE_MS)
+  }
+
   search.addWidgets([
     instantsearch.widgets.searchBox({
       container: '#searchbox',
       placeholder: 'Search Docs',
+      queryHook: debouncedQueryHook,
     }),
     instantsearch.widgets.stats({
       container: '#stats',
@@ -1386,6 +1456,14 @@
   // then this is deliberately a no-op, same as it is today.
   var searchPageUrl = container.dataset.searchPageUrl
   var searchForm = container.querySelector('#searchbox form')
+  // Enter shouldn't wait out the typing pause: apply the pending query now.
+  // Registered ahead of the navigate handler below, so the routing write
+  // this triggers is queued before that handler's own deferred read.
+  if (searchForm) {
+    searchForm.addEventListener('submit', function () {
+      if (flushPendingQuery) flushPendingQuery()
+    })
+  }
   if (searchPageUrl && searchForm) {
     searchForm.addEventListener('submit', function (e) {
       e.preventDefault()
