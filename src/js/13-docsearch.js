@@ -1086,6 +1086,15 @@
       refinementsContainer.appendChild(ul)
     }
 
+    // This widget renders before the facet list does, so it can't rely on
+    // that render's reconciliation: without its own, a category pill here
+    // would be judged against the cached membership while the facet tree
+    // right below it used the reconciled one.
+    var liveFacetValues = search.helper?.lastResults?.getFacetValues('component_version') ?? []
+    reconcileLiveVersions(liveFacetValues
+      .filter(function (fv) { return fv.count > 0 })
+      .map(function (fv) { return fv.name }))
+
     var refinedValues = items.flatMap(function (item) {
       return item.refinements.map(function (refinement) { return refinement.value })
     })
