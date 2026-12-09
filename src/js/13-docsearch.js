@@ -475,6 +475,32 @@
     defaultVersionsLoaded = true
   }
 
+  // A cached answer can be up to a day older than the index. Every search
+  // response carries the live component_version values for its own query, so
+  // any value the cached answer doesn't know about (a component or version
+  // indexed since it was saved) is added here, before the facet tree is
+  // built from it -- otherwise collectComponentNames would drop that
+  // component from its category. The stale cache entry is discarded too, so
+  // the next page view fetches the full list again.
+  function reconcileLiveVersions (liveValues) {
+    if (!defaultVersionsLoaded) return
+    var added = false
+    liveValues.forEach(function (value) {
+      var parts = value.split('@')
+      var component = parts[0]
+      var versions = allVersionsByComponent[component] || (allVersionsByComponent[component] = [])
+      if (versions.some(function (v) { return v.value === value })) return
+      versions.push({ value: value, version: parts[1] })
+      versions.sort(function (x, y) { return compareVersionsDescending(x.version, y.version) })
+      defaultVersionByComponent[component] = versions[0].value
+      added = true
+    })
+    if (!added) return
+    try {
+      window.localStorage.removeItem(VERSIONS_CACHE_KEY)
+    } catch (e) {}
+  }
+
   function loadDefaultVersions () {
     if (defaultVersionsPromise) return defaultVersionsPromise
     var cachedFacetCounts = readCachedFacetCounts()
@@ -618,6 +644,12 @@
       var ul = document.createElement('ul')
       listContainer.appendChild(ul)
     }
+
+    // Only values with hits: a refined value the index doesn't hold (e.g. a
+    // page's own default version) is still listed here, with a count of 0.
+    reconcileLiveVersions(items
+      .filter(function (item) { return item.count > 0 })
+      .map(function (item) { return item.value }))
 
     items = items.map(function (item) {
       var parts = item.label.split('@')
@@ -1106,7 +1138,8 @@
   // reader pauses sends one. An emptied box is applied straight away (it
   // costs nothing in the header, see the searchClient wrapper above, and it
   // has to hide the panel without a lag), and so is whatever is pending when
-  // the form is submitted (see the submit handlers at the bottom).
+  // the form is submitted; a reset drops it (see the form handlers at the
+  // bottom).
   var QUERY_DEBOUNCE_MS = 250
   var queryTimer = null
   var flushPendingQuery = null
@@ -1462,6 +1495,14 @@
   if (searchForm) {
     searchForm.addEventListener('submit', function () {
       if (flushPendingQuery) flushPendingQuery()
+    })
+    // The box's own reset button clears the query without going through
+    // queryHook, so a query still waiting out the pause has to be dropped
+    // here -- otherwise it would be applied after the reset, send a search
+    // and reopen the panel.
+    searchForm.addEventListener('reset', function () {
+      window.clearTimeout(queryTimer)
+      flushPendingQuery = null
     })
   }
   if (searchPageUrl && searchForm) {
