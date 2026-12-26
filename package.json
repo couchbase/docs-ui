@@ -47,7 +47,7 @@
     "gulp-uglify": "~3.0",
     "gulp-vinyl-zip": "~2.2",
     "handlebars": "~4.7",
-    "highlight.js": "9.18.3",
+    "highlight.js": "10.4.1",
     "instantsearch.css": "~8.18",
     "instantsearch.js": "~4.94",
     "jquery": "~3.5",
